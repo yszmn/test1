@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """机要文件管理工具 - 试用版后端 (Flask + SQLite)。仅监听 127.0.0.1。"""
-import os, io, re, json, uuid, time, base64, sqlite3, hashlib, secrets, threading
+import os, io, re, sys, json, uuid, time, base64, sqlite3, hashlib, secrets, threading, webbrowser
 from datetime import datetime
 from flask import Flask, request, jsonify, send_file, send_from_directory, abort
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -10,8 +10,10 @@ from docx.shared import Pt, Cm
 from docx.enum.section import WD_ORIENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 
-BASE = os.path.dirname(os.path.abspath(__file__))
-DATA = os.environ.get("JY_DATA", os.path.join(BASE, "data"))
+FROZEN = getattr(sys, "frozen", False)
+BASE = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))  # 静态资源位置
+APPDIR = os.path.dirname(sys.executable) if FROZEN else os.path.dirname(os.path.abspath(__file__))
+DATA = os.environ.get("JY_DATA", os.path.join(APPDIR, "data"))  # 数据放在 exe 同目录
 FILES = os.path.join(DATA, "files")
 os.makedirs(FILES, exist_ok=True)
 DB = os.path.join(DATA, "jiyao.db")
@@ -772,5 +774,7 @@ def api_audit():
 init_db()
 if __name__ == "__main__":
     port = int(os.environ.get("JY_PORT", 8765))
-    print("机要文件管理工具(试用版) 已启动: http://127.0.0.1:%d" % port)
+    print("机要文件管理工具(试用版) 已启动: http://127.0.0.1:%d  (关闭本窗口即退出)" % port)
+    if FROZEN:
+        threading.Timer(1.5, lambda: webbrowser.open("http://127.0.0.1:%d" % port)).start()
     app.run(host="127.0.0.1", port=port, debug=False)

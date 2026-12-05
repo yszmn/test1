@@ -1,0 +1,33 @@
+name: build-windows
+on:
+  workflow_dispatch:
+  push:
+    paths: ["trial/**", ".github/workflows/build-windows.yml"]
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Build exe
+        working-directory: trial
+        run: |
+          pip install -r requirements.txt pyinstaller
+          pyinstaller --noconfirm --onefile --name 机要文件管理工具 --add-data "static;static" server.py
+      - name: Zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist-pkg | Out-Null
+          Copy-Item "trial/dist/机要文件管理工具.exe" dist-pkg/
+          Copy-Item trial/README.md dist-pkg/使用说明.md
+          Compress-Archive dist-pkg/* 机要文件管理工具_试用版.zip
+      - uses: actions/upload-artifact@v4
+        with: { name: 机要文件管理工具_试用版, path: 机要文件管理工具_试用版.zip }
+      - name: Release
+        if: github.ref == 'refs/heads/main'
+        env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+        shell: pwsh
+        run: gh release create "trial-${{ github.run_number }}" 机要文件管理工具_试用版.zip --title "试用版 #${{ github.run_number }}" --notes "Windows 单文件 exe,解压后双击运行" 
+permissions:
+  contents: write
