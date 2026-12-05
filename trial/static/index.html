@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>机要文件管理工具(试用版)</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:14px "Microsoft YaHei",sans-serif;color:#222;display:flex;height:100vh}
+#side{width:220px;background:#1f2d3d;color:#cfd8e3;padding:12px;overflow:auto}
+#side h3{margin:4px 0 14px;color:#fff;font-size:16px}
+.nav{padding:9px 10px;border-radius:5px;cursor:pointer;margin-bottom:3px}.nav:hover{background:#2c3e50}.nav.on{background:#3a7bd5;color:#fff}
+.nav small{float:right;opacity:.7}.sec{color:#f0b95a}.gap{margin:14px 0 4px;font-size:12px;opacity:.5}
+#main{flex:1;padding:16px;overflow:auto}
+button{padding:6px 12px;border:1px solid #bbb;background:#fff;border-radius:4px;cursor:pointer;margin-right:5px}
+button.p{background:#3a7bd5;color:#fff;border-color:#3a7bd5}button.d{color:#c33}
+table{border-collapse:collapse;width:100%;margin-top:10px;background:#fff}th,td{border:1px solid #ddd;padding:6px 8px;text-align:left;vertical-align:top}
+th{background:#f3f5f8;white-space:nowrap}tr:hover td{background:#fafcff}
+input,select,textarea{padding:5px;border:1px solid #bbb;border-radius:4px;font:inherit}
+.bar{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.tag{display:inline-block;padding:1px 7px;border-radius:9px;font-size:12px;color:#fff}.t内部{background:#6a9}.t秘密{background:#e90}.t机密{background:#c33}
+#mask{position:fixed;inset:0;background:#0006;display:none;align-items:center;justify-content:center;z-index:9}
+#box{background:#fff;padding:20px;border-radius:8px;min-width:420px;max-width:760px;max-height:90vh;overflow:auto}
+.row{display:flex;margin:7px 0;align-items:flex-start}.row label{width:100px;padding-top:6px}.row>*:last-child{flex:1}
+.lock{text-align:center;margin-top:80px;color:#888}.warn{background:#fff6e0;border:1px solid #f0c060;padding:8px;border-radius:5px;margin:8px 0}
+.rk{font:bold 18px monospace;background:#f0f4ff;padding:10px;text-align:center;letter-spacing:1px;user-select:all}
+.mono{font-family:monospace}
+</style></head><body>
+<div id="side"></div><div id="main"></div>
+<div id="mask"><div id="box"></div></div>
+<script>
+const $=s=>document.querySelector(s);
+let L=[],cur=null,fields=[],recs=[],sel=new Set(),view='ledger';
+async function api(url,opt={}){
+  if(opt.json){opt.headers={'Content-Type':'application/json'};opt.body=JSON.stringify(opt.json);opt.method=opt.method||'POST'}
+  const r=await fetch(url,opt);
+  if(!r.ok){let m;try{m=(await r.json()).error}catch(e){m=r.statusText}throw new Error(m)}
+  return r.json();
+}
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function modal(html){$('#box').innerHTML=html;$('#mask').style.display='flex'}
+function close_(){$('#mask').style.display='none'}
+async function loadSide(){
+  L=await api('/api/ledgers');
+  let h='<h3>机要文件管理<br><small style="font-weight:normal;opacity:.6">试用版 · 单机</small></h3>';
+  const grp=(t,k)=>{h+=`<div class="gap">${t}</div>`;L.filter(l=>l.kind==k).forEach(l=>{
+    h+=`<div class="nav ${view=='ledger'&&cur&&cur.id==l.id?'on':''}" onclick="openLedger(${l.id})">${k=='secret'?'🔒 ':''}${l.name}<small>${l.unlocked?(l.count??''):'已锁定'}</small></div>`})};
+  grp('公开文件','public');grp('密件(内部/秘密/机密)','secret');
+  h+=`<div class="gap">其他</div><div class="nav ${view=='circ'?'on':''}" onclick="showCirc()">传阅清单</div>
+  <div class="nav ${view=='audit'?'on':''}" onclick="showAudit()">审计日志</div>`;
+  $('#side').innerHTML=h;
+}
+async function openLedger(id){
+  view='ledger';cur=(await api('/api/ledgers')).find(l=>l.id==id);L=await api('/api/ledgers');sel.clear();
+  await loadSide();
+  if(cur.kind=='secret'&&!cur.unlocked) return lockedView();
+  fields=await api(`/api/ledgers/${id}/fields`);
+  await loadRecs();
+}
+function lockedView(){
+  const st=!cur.ready;
+  $('#main').innerHTML=`<div class="lock"><div style="font-size:48px">🔒</div><h2>${esc(cur.name)}</h2>
+  <p>台账内容、文件名均已加密,未输入密码时仅显示 ******</p>
+  ${st?`<p class="warn" style="display:inline-block">首次使用,请设置管理密码(至少6位)</p><br>`:''}
+  <input id="pw" type="password" placeholder="${st?'设置管理密码':'管理密码'}" onkeydown="if(event.key=='Enter')${st?'setupPw()':'unlock()'}">
+  <button class="p" onclick="${st?'setupPw()':'unlock()'}">${st?'设置密码':'解锁'}</button>
+  ${st?'':`<p><a href="#" onclick="recoverDlg();return false">忘记密码?使用恢复密钥</a></p>`}</div>`;
+}
+async function unlock(){try{await api(`/api/ledgers/${cur.id}/unlock`,{json:{password:$('#pw').value}});openLedger(cur.id)}catch(e){alert(e.message)}}
+async function setupPw(){try{const r=await api(`/api/ledgers/${cur.id}/setup`,{json:{password:$('#pw').value}});showRK(r.recovery_key,()=>openLedger(cur.id))}catch(e){alert(e.message)}}
+function showRK(rk,cb){window._cb=cb;modal(`<h3>请保存恢复密钥</h3><p class="warn">恢复密钥仅此一次显示。密码遗失时可凭它重置密码。请打印或抄写,线下妥善保管。密码和恢复密钥都丢失则数据无法恢复。</p>
+<div class="rk">${rk}</div><p><button onclick="window.print()">打印</button><button class="p" onclick="close_();window._cb&&window._cb()">我已保存</button></p>`)}
+function recoverDlg(){modal(`<h3>恢复密钥重置密码</h3><div class="row"><label>恢复密钥</label><input id="rk" class="mono"></div>
+<div class="row"><label>新密码</label><input id="np" type="password"></div><button class="p" onclick="doRecover()">重置</button><button onclick="close_()">取消</button>`)}
+async function doRecover(){try{const r=await api(`/api/ledgers/${cur.id}/recover`,{json:{recovery_key:$('#rk').value,new_password:$('#np').value}});showRK(r.recovery_key,()=>openLedger(cur.id))}catch(e){alert(e.message)}}
+async function loadRecs(){
+  const q=($('#kw')||{}).value||'';
+  try{recs=await api(`/api/ledgers/${cur.id}/records?q=${encodeURIComponent(q)}`)}catch(e){await loadSide();return lockedView()}
+  renderLedger(q);
+}
+function cell(f,v){if(f.key=='secret_level'&&v)return `<span class="tag t${v}">${v}</span>`;return esc(v)}
+function renderLedger(q){
+  const sec=cur.kind=='secret';
+  let h=`<div class="bar"><h2 style="margin:0 12px 0 0">${sec?'🔒 ':''}${esc(cur.name)}</h2>
+  <input id="kw" placeholder="搜索" value="${esc(q||'')}" onkeydown="if(event.key=='Enter')loadRecs()">
+  <button class="p" onclick="editRec()">新增</button><button onclick="importDlg()">导入Excel</button>
+  <a href="/api/ledgers/${cur.id}/export"><button>导出Excel</button></a>
+  <button onclick="matchDlg()">批量挂接扫描件/电子件</button><button onclick="fieldsDlg()">字段设置</button>
+  <button onclick="circDlg()">生成传阅清单(已选 ${sel.size})</button>
+  ${sec?`<button onclick="pwDlg()">改密码</button><button class="d" onclick="lockNow()">立即锁定</button>`:''}</div>
+  <table><tr><th></th><th>序号</th>${fields.map(f=>`<th>${esc(f.label)}</th>`).join('')}<th>附件</th><th>传阅</th><th>操作</th></tr>`;
+  recs.forEach(r=>{
+    h+=`<tr><td><input type="checkbox" ${sel.has(r.id)?'checked':''} onchange="tog(${r.id},this.checked)"></td><td>${r.seq}</td>
+    ${fields.map(f=>`<td>${cell(f,r.data[f.key])}</td>`).join('')}
+    <td>${r.att.map(a=>`<div><a href="/api/attachments/${a.id}">${a.type=='scan'?'📷':'📄'} ${esc(a.name)}</a> <a href="#" class="d" onclick="delAtt(${a.id});return false">×</a></div>`).join('')}</td>
+    <td>${(r.data._circ||[]).map(c=>c.no).join('<br>')}</td>
+    <td><button onclick="editRec(${r.id})">编辑</button><a href="/api/records/${r.id}/flow_sheet"><button>流转单</button></a>
+    <button class="d" onclick="delRec(${r.id})">删</button></td></tr>`});
+  if(!recs.length)h+=`<tr><td colspan="${fields.length+5}" style="text-align:center;color:#999">暂无记录</td></tr>`;
+  $('#main').innerHTML=h+'</table>';
+}
+function tog(id,c){c?sel.add(id):sel.delete(id);renderLedger($('#kw').value)}
+async function lockNow(){await api(`/api/ledgers/${cur.id}/lock`,{json:{}});openLedger(cur.id)}
+async function delRec(id){if(confirm('确认删除该记录及附件?')){await api('/api/records/'+id,{method:'DELETE'});loadRecs();loadSide()}}
+async function delAtt(id){if(confirm('删除附件?')){await api('/api/attachments/'+id,{method:'DELETE'});loadRecs()}}
+function inputFor(f,v){
+  v=v??'';
+  if(f.type=='textarea')return `<textarea data-k="${f.key}" rows="3">${esc(v)}</textarea>`;
+  if(f.type=='select'){const o=(f.options||'').split(',').filter(Boolean);return `<select data-k="${f.key}"><option value="">--请选择--</option>${o.map(x=>`<option ${x==v?'selected':''}>${esc(x)}</option>`).join('')}</select>`}
+  if(f.type=='checkbox')return `<input type="checkbox" data-k="${f.key}" ${v?'checked':''}>`;
+  return `<input data-k="${f.key}" type="${f.type=='date'?'date':f.type=='number'?'number':'text'}" value="${esc(v)}">`;
+}
+function editRec(id){
+  const r=id?recs.find(x=>x.id==id):{data:{}};
+  modal(`<h3>${id?'编辑':'新增'}记录</h3>
+  ${id?'':`<div class="warn">可先选择电子件/扫描件,系统将自动识别文号、标题、日期${cur.kind=='secret'?'、密级':''}并填入(图片 OCR 需安装 Tesseract)。<br><input type="file" id="rf" onchange="autoFill(this)"> <span id="rfm"></span></div>`}
+  ${fields.map(f=>`<div class="row"><label>${esc(f.label)}${f.required?'<b style="color:#c33">*</b>':''}</label>${inputFor(f,r.data[f.key])}</div>`).join('')}
+  ${id?'':`<div class="row"><label>电子件</label><input type="file" id="fe" multiple></div><div class="row"><label>扫描件</label><input type="file" id="fs" multiple></div>`}
+  <p><button class="p" onclick="saveRec(${id||0})">保存</button><button onclick="close_()">取消</button></p>`);
+}
+async function autoFill(inp){
+  const f=inp.files[0];if(!f)return;const fd=new FormData();fd.append('file',f);
+  const r=await api('/api/recognize',{method:'POST',body:fd});
+  for(const k of ['doc_no','title','doc_date','secret_level']){if(r[k]){const e=document.querySelector(`[data-k=${k}]`);if(e)e.value=r[k]}}
+  $('#rfm').textContent='已识别('+({pdf:'PDF文本',docx:'Word文本',txt:'文本',ocr:'OCR',ocr_unavailable:'图片,OCR不可用,仅文件名',none:'仅文件名'}[r.how])+'),请核对';
+  const isImg=/\.(png|jpe?g|bmp|tiff?)$/i.test(f.name)||/scan|扫描/.test(f.name);
+}
+function collect(){const d={};document.querySelectorAll('#box [data-k]').forEach(e=>d[e.dataset.k]=e.type=='checkbox'?e.checked:e.value);return d}
+async function saveRec(id){
+  try{
+    const d=collect();let rid=id;
+    if(id){const old=recs.find(x=>x.id==id).data;if(old._circ)d._circ=old._circ;await api('/api/records/'+id,{method:'PUT',json:{data:d}})}
+    else{rid=(await api(`/api/ledgers/${cur.id}/records`,{json:{data:d}})).id;
+      for(const [el,t] of [['fe','electronic'],['fs','scan']]){const fs=$('#'+el).files;if(fs.length){const fd=new FormData();fd.append('type',t);[...fs].forEach(f=>fd.append('file',f));await api(`/api/records/${rid}/attachments`,{method:'POST',body:fd})}}}
+    close_();loadRecs();loadSide();
+  }catch(e){alert(e.message)}
+}
+function matchDlg(){modal(`<h3>批量挂接附件(自动识别)</h3><p>选择多个文件,系统按文号(文件名或文件内容)、标题自动匹配到本台账记录;重复文件自动跳过;未匹配的列出待处理。</p>
+<div class="row"><label>类型</label><select id="mt"><option value="scan">扫描件</option><option value="electronic">电子件</option></select></div>
+<div class="row"><label>文件</label><input type="file" id="mf" multiple></div><div id="mres"></div>
+<button class="p" onclick="doMatch()">开始匹配</button><button onclick="close_();loadRecs()">关闭</button>`)}
+async function doMatch(){
+  const fd=new FormData();fd.append('type',$('#mt').value);[...$('#mf').files].forEach(f=>fd.append('file',f));
+  try{const r=await api(`/api/ledgers/${cur.id}/auto_match`,{method:'POST',body:fd});
+  $('#mres').innerHTML=`<p>✅ 已挂接 ${r.matched.length} 个</p>`+r.matched.map(m=>`<div>${esc(m.name)} → ${esc(m.doc_no||'记录#'+m.record_id)}</div>`).join('')+
+  `<p>⚠ 待确认 ${r.pending.length} 个</p>`+r.pending.map(m=>`<div>${esc(m.name)}:${m.reason}${m.guess&&m.guess.doc_no?'(识别文号 '+esc(m.guess.doc_no)+')':''}</div>`).join('')}catch(e){alert(e.message)}
+}
+async function importDlg(){modal(`<h3>导入 Excel</h3><p>第一行为表头。列名与字段名一致将自动映射;其余列可选择新建为自定义字段。文号重复的行自动跳过。</p><input type="file" id="xf" accept=".xlsx"><button class="p" onclick="impPrev()">预览</button><div id="ip"></div>`)}
+async function impPrev(){
+  const fd=new FormData();fd.append('file',$('#xf').files[0]);
+  try{const r=await api(`/api/ledgers/${cur.id}/import_preview`,{method:'POST',body:fd});window._imp=r;
+  $('#ip').innerHTML=`<p>共 ${r.total} 行数据</p><table><tr><th>Excel 列</th><th>示例</th><th>对应字段</th></tr>`+r.headers.map((h,i)=>`<tr><td>${esc(h)}</td><td>${esc((r.preview[0]||[])[i])}</td>
+  <td><select data-c="${i}"><option value="">(忽略)</option><option value="__new__" ${r.mapping[i]?'':'selected'}>新建自定义字段</option>${fields.map(f=>`<option value="${f.key}" ${r.mapping[i]==f.key?'selected':''}>${esc(f.label)}</option>`).join('')}</select></td></tr>`).join('')+
+  `</table><p><button class="p" onclick="doImp()">确认导入</button></p>`}catch(e){alert(e.message)}
+}
+async function doImp(){
+  const m={};document.querySelectorAll('#ip [data-c]').forEach(s=>m[s.dataset.c]=s.value||null);
+  const fd=new FormData();fd.append('file',$('#xf').files[0]);fd.append('mapping',JSON.stringify(m));
+  try{const r=await api(`/api/ledgers/${cur.id}/import`,{method:'POST',body:fd});
+  alert(`成功 ${r.ok} 条,跳过重复 ${r.skipped} 条,失败 ${r.errors.length} 条\n`+r.errors.slice(0,20).join('\n'));close_();openLedger(cur.id)}catch(e){alert(e.message)}
+}
+function fieldsDlg(){
+  modal(`<h3>自定义字段 - ${esc(cur.name)}</h3><table><tr><th>名称</th><th>类型</th><th>选项(下拉,逗号分隔)</th><th></th></tr>
+  ${fields.map(f=>`<tr><td><input value="${esc(f.label)}" onchange="upF(${f.id},{label:this.value})"></td><td>${f.type}</td>
+  <td>${f.type=='select'&&!f.is_core?`<input value="${esc(f.options)}" onchange="upF(${f.id},{options:this.value})">`:esc(f.options)}</td>
+  <td>${f.is_core?'<small>核心</small>':`<button class="d" onclick="delF(${f.id})">删除</button>`}</td></tr>`).join('')}</table>
+  <h4>新增字段</h4><div class="bar"><input id="nl" placeholder="字段名"><select id="nt"><option value="text">单行文本</option><option value="textarea">多行文本</option><option value="number">数字</option><option value="date">日期</option><option value="select">下拉</option><option value="checkbox">勾选</option></select>
+  <input id="no" placeholder="下拉选项,逗号分隔"><button class="p" onclick="addF()">添加</button></div><p><button onclick="close_();openLedger(cur.id)">关闭</button></p>`)
+}
+async function upF(id,j){await api('/api/fields/'+id,{method:'PUT',json:j})}
+async function delF(id){if(confirm('删除字段(已有数据中该字段值保留但不再显示)?')){await api('/api/fields/'+id,{method:'DELETE'});fields=await api(`/api/ledgers/${cur.id}/fields`);fieldsDlg()}}
+async function addF(){try{await api(`/api/ledgers/${cur.id}/fields`,{json:{label:$('#nl').value,type:$('#nt').value,options:$('#no').value}});fields=await api(`/api/ledgers/${cur.id}/fields`);fieldsDlg()}catch(e){alert(e.message)}}
+function pwDlg(){modal(`<h3>修改管理密码</h3><div class="row"><label>原密码</label><input id="op" type="password"></div><div class="row"><label>新密码</label><input id="np" type="password"></div>
+<button class="p" onclick="doPw()">确定</button><button onclick="close_()">取消</button>`)}
+async function doPw(){try{await api(`/api/ledgers/${cur.id}/change_password`,{json:{old_password:$('#op').value,new_password:$('#np').value}});close_();alert('已修改')}catch(e){alert(e.message)}}
+function circDlg(){
+  if(!sel.size)return alert('请先在台账中勾选要传阅的文件');
+  modal(`<h3>生成传阅清单</h3><p>已选 ${sel.size} 份文件</p><div class="row"><label>传阅事由</label><input id="cp"></div>
+  <div class="row"><label>受阅人</label><textarea id="cr" rows="5" placeholder="每行一位,按传阅顺序"></textarea></div>
+  <button class="p" onclick="doCirc()">生成并下载</button><button onclick="close_()">取消</button>`)
+}
+async function doCirc(){
+  try{const r=await api('/api/circulations',{json:{ledger_id:cur.id,record_ids:[...sel],purpose:$('#cp').value,readers:$('#cr').value.split('\n')}});
+  close_();sel.clear();location.href=`/api/circulations/${r.id}/doc`;loadRecs()}catch(e){alert(e.message)}
+}
+async function showCirc(){
+  view='circ';await loadSide();const list=await api('/api/circulations');
+  $('#main').innerHTML=`<h2>传阅清单</h2><p style="color:#888">下载密件传阅清单需先解锁对应台账。</p><table><tr><th>编号</th><th>类别</th><th>最高密级</th><th>事由</th><th>份数</th><th>时间</th><th></th></tr>`+
+  list.map(c=>`<tr><td>${c.no}</td><td>${c.kind=='secret'?'密件':'公开'}</td><td>${c.max_level?`<span class="tag t${c.max_level}">${c.max_level}</span>`:''}</td><td>${esc(c.purpose)}</td><td>${c.n}</td><td>${c.created_at}</td>
+  <td><a href="/api/circulations/${c.id}/doc"><button>下载</button></a></td></tr>`).join('')+'</table>'
+}
+async function showAudit(){view='audit';await loadSide();const a=await api('/api/audit');
+  $('#main').innerHTML='<h2>审计日志(最近200条)</h2><table><tr><th>时间</th><th>操作</th><th>详情</th></tr>'+a.map(x=>`<tr><td>${x.ts}</td><td>${esc(x.action)}</td><td>${esc(x.detail)}</td></tr>`).join('')+'</table>'}
+loadSide().then(()=>{$('#main').innerHTML='<h2>欢迎使用机要文件管理工具(试用版)</h2><p>请从左侧选择台账。密件台账首次使用需设置管理密码并保存恢复密钥。</p><p class="warn">试用版仅用于功能评估,请勿存放真实涉密内容。</p>'});
+</script></body></html>
