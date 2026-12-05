@@ -28,6 +28,8 @@ jobs:
         if: github.ref == 'refs/heads/main'
         env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
         shell: pwsh
-        run: gh release create "trial-${{ github.run_number }}" 机要文件管理工具_试用版.zip --title "试用版 #${{ github.run_number }}" --notes "Windows 单文件 exe,解压后双击运行" 
+        run: |
+          Rename-Item 机要文件管理工具_试用版.zip jiyao-trial-win.zip
+          gh release create "trial-${{ github.run_number }}" jiyao-trial-win.zip --title "Trial build ${{ github.run_number }}" --notes "Windows exe zip"
 permissions:
   contents: write
