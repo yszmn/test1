@@ -5,6 +5,7 @@ from datetime import datetime
 from flask import Flask, request, jsonify, send_file, send_from_directory, abort
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 import openpyxl
+import sheet as sheetmod
 from docx import Document
 from docx.shared import Pt, Cm
 from docx.enum.section import WD_ORIENT
@@ -69,6 +70,7 @@ def init_db():
             name text, sha256 text, size int, created_at text);
         create table if not exists circulation(id integer primary key, no text, purpose text, kind text,
             max_level text, readers text, record_ids text, created_at text);
+        create table if not exists org_item(id integer primary key, kind text, name text, order_no int);
         create table if not exists audit(id integer primary key, ts text, action text, detail text);
         """)
         if not c.execute("select 1 from ledger").fetchone():
@@ -83,6 +85,24 @@ def init_db():
                     opts = ",".join(LEVELS) if key == "secret_level" else ""
                     c.execute("insert into field_def(ledger_id,key,label,type,options,required,order_no,is_core) "
                               "values(?,?,?,?,?,?,?,1)", (lid, key, label, typ, opts, req, i))
+
+
+    # 迁移:承办单需要"页数"字段;内置领导/部门清单
+    with _lock, db() as c:
+        for L in c.execute("select id from ledger").fetchall():
+            if not c.execute("select 1 from field_def where ledger_id=? and key='pages'", (L["id"],)).fetchone():
+                o = c.execute("select max(order_no) m from field_def where ledger_id=?", (L["id"],)).fetchone()["m"] or 0
+                c.execute("insert into field_def(ledger_id,key,label,type,required,order_no,is_core) values(?,?,?,?,0,?,1)",
+                          (L["id"], "pages", "页数", "number", o + 1))
+        if not c.execute("select 1 from org_item").fetchone():
+            for kind, names in (("leader", DEF_LEADERS), ("dept", DEF_DEPTS)):
+                for i, n in enumerate(names):
+                    c.execute("insert into org_item(kind,name,order_no) values(?,?,?)", (kind, n, i))
+
+
+DEF_LEADERS = ["魏鹏威", "朱维宝", "徐国庆", "曹首明", "马楠", "张悦"]
+DEF_DEPTS = ["综合管理部", "经营发展部", "人力资源与党群工作部", "财务部", "科研保障部", "安全质量部",
+             "保卫保障部", "航天思政科教中心", "信息科技部", "资产运营与技术服务部", "工会"]
 
 
 def audit(action, detail=""):
@@ -636,48 +656,101 @@ def send_doc(doc, name):
     return send_file(b, download_name=name, as_attachment=True)
 
 
+def get_orgs():
+    return {"leaders": [r["name"] for r in q("select name from org_item where kind='leader' order by order_no,id")],
+            "depts": [r["name"] for r in q("select name from org_item where kind='dept' order by order_no,id")]}
+
+
+@app.get("/api/org")
+def api_org_get():
+    return jsonify(get_orgs())
+
+
+@app.put("/api/org")
+def api_org_put():
+    j = request.json or {}
+    clean = lambda a: [n.strip() for n in a if n and n.strip() and n.strip() != sheetmod.ALL_DEPTS]
+    lead, dept = clean(j.get("leaders", [])), clean(j.get("depts", []))
+    with _lock, db() as c:
+        c.execute("delete from org_item")
+        for kind, names in (("leader", lead), ("dept", dept)):
+            seen = set()
+            for n in names:
+                if n not in seen:
+                    seen.add(n)
+                    c.execute("insert into org_item(kind,name,order_no) values(?,?,?)", (kind, n, len(seen)))
+    audit("修改领导/部门清单")
+    return jsonify(get_orgs())
+
+
+def template_path():
+    for p in (os.path.join(APPDIR, "templates", "承办单.docx"), os.path.join(BASE, "templates", "承办单.docx")):
+        if os.path.exists(p):
+            return p
+    abort(400, "缺少承办单模板")
+
+
+SHEET_KEYS = ("unit", "doc_date", "doc_no", "secret_level", "pages", "title")
+
+
+def _flow_of(d):
+    f = d.get("_flow") or {}
+    return {"leaders": f.get("leaders", []), "depts": f.get("depts", []), "all_depts": bool(f.get("all_depts"))}
+
+
+@app.post("/api/ledgers/<int:lid>/sheets")
+def api_sheets(lid):
+    """生成承办单(可多份)。items: [{record_id?, data?, flow?}];override_flow 统一覆盖;save=true 同步写入台账。
+    返回 docx;响应头 X-Record-Ids 为涉及的记录 id。"""
+    dek_of(lid)
+    j = request.json or {}
+    items, save = j.get("items") or [], bool(j.get("save"))
+    ov = j.get("override_flow")
+    if not items:
+        abort(400, "未选择文件")
+    out, ids = [], []
+    for it in items:
+        rid = it.get("record_id")
+        if rid:
+            r = q("select * from record where id=? and ledger_id=?", (rid, lid), one=True) or abort(400, "记录不属于该台账")
+            d = unpack(lid, r["data"], dek_of(lid))
+            d.update(it.get("data") or {})
+        else:
+            d = dict(it.get("data") or {})
+        flow = ov if ov is not None else (it.get("flow") if it.get("flow") is not None else _flow_of(d))
+        flow = {"leaders": flow.get("leaders", []), "depts": flow.get("depts", []),
+                "all_depts": bool(flow.get("all_depts"))}
+        if save:
+            d["_flow"] = flow
+            validate(lid, d)
+            if rid:
+                x("update record set data=? where id=?", (pack(lid, d), rid))
+            else:
+                rid = x("insert into record(ledger_id,seq,data,created_at) values(?,?,?,?)",
+                        (lid, next_seq(lid), pack(lid, d), datetime.now().strftime("%F %T")))
+        if rid:
+            ids.append(rid)
+        row = {k: d.get(k, "") for k in SHEET_KEYS}
+        row.update(flow)
+        out.append(row)
+    blob = sheetmod.build_sheets(out, get_orgs(), template_path())
+    audit("生成承办单", f"ledger={lid} n={len(out)} save={save}")
+    resp = send_file(io.BytesIO(blob), download_name="文件承办单.docx", as_attachment=True)
+    resp.headers["X-Record-Ids"] = ",".join(map(str, ids))
+    resp.headers["Access-Control-Expose-Headers"] = "X-Record-Ids"
+    return resp
+
+
 @app.get("/api/records/<int:rid>/flow_sheet")
 def api_flow(rid):
-    r = q("select * from record where ledger_id is not null and id=?", (rid,), one=True) or abort(404)
+    r = q("select * from record where id=?", (rid,), one=True) or abort(404)
     lid = r["ledger_id"]
-    key = dek_of(lid)
-    L = get_ledger(lid)
-    d = unpack(lid, r["data"], key)
-    flds = {f["key"]: f["label"] for f in q("select * from field_def where ledger_id=?", (lid,))}
-    doc = Document()
-    cn_font(doc)
-    s = doc.sections[0]
-    s.left_margin = s.right_margin = Cm(2)
-    if L["kind"] == "secret":
-        p = doc.add_paragraph()
-        p.alignment = WD_ALIGN_PARAGRAPH.RIGHT
-        rr = p.add_run("%s ★" % d.get("secret_level", ""))
-        rr.bold = True
-    title_p(doc, "机要文件流转单")
-    no = "LZ-%s-%04d" % (datetime.now().strftime("%Y%m%d"), r["seq"])
-    doc.add_paragraph("流转单编号:%s    台账:%s    序号:%d" % (no, L["name"] if L["kind"] == "public" else "密件台账", r["seq"]))
-    rows = [(flds[k], d.get(k, "")) for k in flds]
-    t = doc.add_table(rows=0, cols=2)
-    t.style = "Table Grid"
-    for a, b in rows:
-        c = t.add_row().cells
-        set_cell(c[0], a, True)
-        set_cell(c[1], b)
-    for lab in ("拟办意见", "领导批示", "承办部门及办理情况", "归档去向"):
-        c = t.add_row().cells
-        set_cell(c[0], lab, True)
-        set_cell(c[1], "\n\n签名:            日期:")
-    doc.add_paragraph()
-    doc.add_paragraph("流转记录")
-    t2 = doc.add_table(rows=1, cols=5)
-    t2.style = "Table Grid"
-    for i, h in enumerate(["序号", "传递给", "传出时间", "接收人签字", "接收时间"]):
-        set_cell(t2.rows[0].cells[i], h, True)
-    for i in range(5):
-        c = t2.add_row().cells
-        set_cell(c[0], i + 1)
-    audit("生成流转单", f"record={rid}")
-    return send_doc(doc, "机要文件流转单.docx" if L["kind"] == "public" else "流转单.docx")
+    d = unpack(lid, r["data"], dek_of(lid))
+    row = {k: d.get(k, "") for k in SHEET_KEYS}
+    row.update(_flow_of(d))
+    blob = sheetmod.build_sheets([row], get_orgs(), template_path())
+    audit("生成承办单", f"record={rid}")
+    return send_file(io.BytesIO(blob), download_name="文件承办单.docx", as_attachment=True)
 
 
 @app.post("/api/circulations")

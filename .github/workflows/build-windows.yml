@@ -14,7 +14,7 @@ jobs:
         working-directory: trial
         run: |
           pip install -r requirements.txt pyinstaller
-          pyinstaller --noconfirm --onefile --name 机要文件管理工具 --add-data "static;static" server.py
+          pyinstaller --noconfirm --onefile --name 机要文件管理工具 --add-data "static;static" --add-data "templates;templates" server.py
       - name: Zip
         shell: pwsh
         run: |

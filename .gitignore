@@ -1,3 +1,4 @@
 trial/.venv/
 trial/data/
 __pycache__/
+trial/*.docx

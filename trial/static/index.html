@@ -42,6 +42,7 @@ async function loadSide(){
     h+=`<div class="nav ${view=='ledger'&&cur&&cur.id==l.id?'on':''}" onclick="openLedger(${l.id})">${k=='secret'?'🔒 ':''}${l.name}<small>${l.unlocked?(l.count??''):'已锁定'}</small></div>`})};
   grp('公开文件','public');grp('密件(内部/秘密/机密)','secret');
   h+=`<div class="gap">其他</div><div class="nav ${view=='circ'?'on':''}" onclick="showCirc()">传阅清单</div>
+  <div class="nav ${view=='org'?'on':''}" onclick="showOrg()">领导与部门清单</div>
   <div class="nav ${view=='audit'?'on':''}" onclick="showAudit()">审计日志</div>`;
   $('#side').innerHTML=h;
 }
@@ -78,7 +79,7 @@ function renderLedger(q){
   const sec=cur.kind=='secret';
   let h=`<div class="bar"><h2 style="margin:0 12px 0 0">${sec?'🔒 ':''}${esc(cur.name)}</h2>
   <input id="kw" placeholder="搜索" value="${esc(q||'')}" onkeydown="if(event.key=='Enter')loadRecs()">
-  <button class="p" onclick="editRec()">新增</button><button onclick="importDlg()">导入Excel</button>
+  <button class="p" onclick="editRec()">新增</button><button class="p" onclick="sheetDlg(null)">新建承办单</button><button onclick="batchSheetDlg()">批量打印承办单(已选 ${sel.size})</button><button onclick="importDlg()">导入Excel</button>
   <a href="/api/ledgers/${cur.id}/export"><button>导出Excel</button></a>
   <button onclick="matchDlg()">批量挂接扫描件/电子件</button><button onclick="fieldsDlg()">字段设置</button>
   <button onclick="circDlg()">生成传阅清单(已选 ${sel.size})</button>
@@ -89,7 +90,7 @@ function renderLedger(q){
     ${fields.map(f=>`<td>${cell(f,r.data[f.key])}</td>`).join('')}
     <td>${r.att.map(a=>`<div><a href="/api/attachments/${a.id}">${a.type=='scan'?'📷':'📄'} ${esc(a.name)}</a> <a href="#" class="d" onclick="delAtt(${a.id});return false">×</a></div>`).join('')}</td>
     <td>${(r.data._circ||[]).map(c=>c.no).join('<br>')}</td>
-    <td><button onclick="editRec(${r.id})">编辑</button><a href="/api/records/${r.id}/flow_sheet"><button>流转单</button></a>
+    <td><button onclick="editRec(${r.id})">编辑</button><button onclick="sheetDlg(${r.id})">承办单</button>
     <button class="d" onclick="delRec(${r.id})">删</button></td></tr>`});
   if(!recs.length)h+=`<tr><td colspan="${fields.length+5}" style="text-align:center;color:#999">暂无记录</td></tr>`;
   $('#main').innerHTML=h+'</table>';
@@ -124,7 +125,7 @@ function collect(){const d={};document.querySelectorAll('#box [data-k]').forEach
 async function saveRec(id){
   try{
     const d=collect();let rid=id;
-    if(id){const old=recs.find(x=>x.id==id).data;if(old._circ)d._circ=old._circ;await api('/api/records/'+id,{method:'PUT',json:{data:d}})}
+    if(id){const old=recs.find(x=>x.id==id).data;if(old._circ)d._circ=old._circ;if(old._flow)d._flow=old._flow;await api('/api/records/'+id,{method:'PUT',json:{data:d}})}
     else{rid=(await api(`/api/ledgers/${cur.id}/records`,{json:{data:d}})).id;
       for(const [el,t] of [['fe','electronic'],['fs','scan']]){const fs=$('#'+el).files;if(fs.length){const fd=new FormData();fd.append('type',t);[...fs].forEach(f=>fd.append('file',f));await api(`/api/records/${rid}/attachments`,{method:'POST',body:fd})}}}
     close_();loadRecs();loadSide();
@@ -183,6 +184,85 @@ async function showCirc(){
   $('#main').innerHTML=`<h2>传阅清单</h2><p style="color:#888">下载密件传阅清单需先解锁对应台账。</p><table><tr><th>编号</th><th>类别</th><th>最高密级</th><th>事由</th><th>份数</th><th>时间</th><th></th></tr>`+
   list.map(c=>`<tr><td>${c.no}</td><td>${c.kind=='secret'?'密件':'公开'}</td><td>${c.max_level?`<span class="tag t${c.max_level}">${c.max_level}</span>`:''}</td><td>${esc(c.purpose)}</td><td>${c.n}</td><td>${c.created_at}</td>
   <td><a href="/api/circulations/${c.id}/doc"><button>下载</button></a></td></tr>`).join('')+'</table>'
+}
+
+let ORG={leaders:[],depts:[]};
+const SH_FIELDS=[['doc_no','文件号','text'],['title','文件标题','text'],['unit','来文单位','text'],['doc_date','来文日期','date'],['pages','页数','number']];
+function flowBoxes(flow,pre){
+  flow=flow||{};const L=new Set(flow.leaders||[]),D=new Set(flow.depts||[]),all=!!flow.all_depts;
+  return `<div class="row"><label>公司领导传阅</label><div>${ORG.leaders.map(n=>`<label style="width:auto;padding:0 12px 0 0"><input type="checkbox" class="${pre}L" value="${esc(n)}" ${L.has(n)?'checked':''}> ${esc(n)}</label>`).join('')||'<span style="color:#999">(清单为空,请在"领导与部门清单"中添加)</span>'}</div></div>
+  <div class="row"><label>相关部门阅办</label><div>${ORG.depts.map(n=>`<label style="width:auto;padding:0 12px 0 0;display:inline-block"><input type="checkbox" class="${pre}D" value="${esc(n)}" ${all||D.has(n)?'checked':''} onchange="deptSync('${pre}')"> ${esc(n)}</label>`).join('')}
+  <label style="width:auto;padding:0 12px 0 0;display:inline-block;color:#c33"><input type="checkbox" id="${pre}ALL" ${all?'checked':''} onchange="allSync('${pre}')"> 各部门(全部)</label></div></div>`;
+}
+function allSync(pre){const on=$('#'+pre+'ALL').checked;document.querySelectorAll('.'+pre+'D').forEach(e=>e.checked=on)}
+function deptSync(pre){const a=[...document.querySelectorAll('.'+pre+'D')];$('#'+pre+'ALL').checked=a.length>0&&a.every(e=>e.checked)}
+function readFlow(pre){
+  const all=$('#'+pre+'ALL').checked;
+  return {leaders:[...document.querySelectorAll('.'+pre+'L:checked')].map(e=>e.value),
+    depts:all?[]:[...document.querySelectorAll('.'+pre+'D:checked')].map(e=>e.value),all_depts:all};
+}
+async function sheetDlg(id){
+  ORG=await api('/api/org');
+  const r=id?recs.find(x=>x.id==id):{data:{}};const d=r.data||{};
+  const sec=cur.kind=='secret';
+  modal(`<h3>文件承办单 ${id?'(来自台账 #'+r.seq+')':'(新建)'}</h3>
+  ${id?'':`<div class="warn">可先选择电子件/扫描件自动识别填表:<input type="file" id="rf" onchange="shAuto(this)"> <span id="rfm"></span></div>`}
+  ${SH_FIELDS.map(([k,l,t])=>`<div class="row"><label>${l}</label><input data-s="${k}" type="${t}" value="${esc(d[k]||'')}"></div>`).join('')}
+  ${sec?`<div class="row"><label>密级</label><select data-s="secret_level"><option value="">--请选择--</option>${['内部','秘密','机密'].map(x=>`<option ${d.secret_level==x?'selected':''}>${x}</option>`).join('')}</select></div>`:
+        `<div class="row"><label>密级</label><span style="padding-top:6px">公开(承办单显示"公开")</span></div>`}
+  ${flowBoxes(d._flow,'sf')}
+  <p style="color:#888">页面排版会根据所选人员和部门数量自动调整字号和行高,保证打印为一张 A4。</p>
+  <p>${id?`<button class="p" onclick="doSheet(${id},true)">保存到台账并打印</button><button onclick="doSheet(${id},false)">仅打印</button>`:
+  `<button class="p" onclick="doSheet(null,true)">录入台账并打印</button><button onclick="doSheet(null,true,true)">仅录入台账</button><button onclick="doSheet(null,false)">仅打印(不录入)</button>`}
+  <button onclick="close_()">取消</button></p>`);
+}
+async function shAuto(inp){
+  const f=inp.files[0];if(!f)return;const fd=new FormData();fd.append('file',f);
+  const r=await api('/api/recognize',{method:'POST',body:fd});
+  for(const k of ['doc_no','title','doc_date','secret_level']){if(r[k]){const e=document.querySelector(`[data-s=${k}]`);if(e)e.value=r[k]}}
+  $('#rfm').textContent='已识别,请核对';
+}
+async function postSheets(body){
+  const r=await fetch(`/api/ledgers/${cur.id}/sheets`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  if(!r.ok){let m;try{m=(await r.json()).error}catch(e){m=r.statusText}throw new Error(m)}
+  return r;
+}
+function download(blob,name){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)}
+async function doSheet(id,save,noPrint){
+  try{
+    const data={};document.querySelectorAll('#box [data-s]').forEach(e=>data[e.dataset.s]=e.value);
+    const r=await postSheets({items:[{record_id:id,data,flow:readFlow('sf')}],save});
+    if(!noPrint)download(await r.blob(),'文件承办单.docx');
+    close_();if(save){await loadRecs();loadSide()}
+    if(noPrint)alert('已录入台账');
+  }catch(e){alert(e.message)}
+}
+async function batchSheetDlg(){
+  if(!sel.size)return alert('请先在台账中勾选要打印承办单的记录');
+  ORG=await api('/api/org');
+  modal(`<h3>批量打印承办单(已选 ${sel.size} 份,每份一页 A4)</h3>
+  <label><input type="checkbox" id="bov" onchange="document.getElementById('bfl').style.display=this.checked?'block':'none'"> 统一指定传阅领导/阅办部门(覆盖各记录原有设置并保存到台账)</label>
+  <div id="bfl" style="display:none;margin-top:8px">${flowBoxes({},'bf')}</div>
+  <p style="color:#888">不勾选时,每份承办单按该记录已保存的传阅设置打印。</p>
+  <button class="p" onclick="doBatch()">生成并下载</button><button onclick="close_()">取消</button>`);
+}
+async function doBatch(){
+  try{
+    const ov=$('#bov').checked;
+    const ids=recs.filter(r=>sel.has(r.id)).sort((a,b)=>a.seq-b.seq).map(r=>({record_id:r.id}));
+    const r=await postSheets({items:ids,save:ov,override_flow:ov?readFlow('bf'):null});
+    download(await r.blob(),'文件承办单(批量).docx');close_();if(ov)loadRecs();
+  }catch(e){alert(e.message)}
+}
+async function showOrg(){
+  view='org';await loadSide();ORG=await api('/api/org');
+  $('#main').innerHTML=`<h2>领导与部门清单</h2><p style="color:#888">每行一个名称,按顺序显示在承办单上。"各部门"选项由系统自动提供(勾选即表示传阅全部部门)。修改后对之后生成的承办单生效。</p>
+  <div style="display:flex;gap:30px"><div><h4>公司领导</h4><textarea id="ol" rows="14" cols="26">${esc(ORG.leaders.join('\n'))}</textarea></div>
+  <div><h4>公司部门</h4><textarea id="od" rows="14" cols="34">${esc(ORG.depts.join('\n'))}</textarea></div></div>
+  <p><button class="p" onclick="saveOrg()">保存</button></p>`;
+}
+async function saveOrg(){
+  try{await api('/api/org',{method:'PUT',json:{leaders:$('#ol').value.split('\n'),depts:$('#od').value.split('\n')}});alert('已保存')}catch(e){alert(e.message)}
 }
 async function showAudit(){view='audit';await loadSide();const a=await api('/api/audit');
   $('#main').innerHTML='<h2>审计日志(最近200条)</h2><table><tr><th>时间</th><th>操作</th><th>详情</th></tr>'+a.map(x=>`<tr><td>${x.ts}</td><td>${esc(x.action)}</td><td>${esc(x.detail)}</td></tr>`).join('')+'</table>'}
